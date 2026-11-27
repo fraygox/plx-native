@@ -2655,16 +2655,38 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // it too: after a fixed rung with a burned subtitle, returning to Original must restore direct
             // play and the client-rendered subtitle rather than build another encoder. Remote Auto also
             // uses the candidate as the target of its throughput probes.
-            if !forced && matches!(playback_quality, Quality::Auto | Quality::Original)
+            //
+            // A play that STARTS on a fixed rung which denies the source needs it just as much (a 4K film
+            // on 1080p, a subtitle turned on, then Original: without a candidate that pick built a 4K
+            // burn-in encoder). That rung asked the server nothing about Original (`skip_mde`), so its
+            // candidate is what the app's own gates say Original would be under the link alone; the
+            // server's word comes at the pick, from the Original recovery's Part admission, which turns a
+            // refused Part into the codec-copy remux.
+            let rung_denied_original = !forced
+                && !matches!(playback_quality, Quality::Auto | Quality::Original)
+                && !tentative_quality.direct_play;
+            let (candidate_direct, candidate_remux) = if rung_denied_original {
+                let original = direct_play_policy(env.direct_play_mode, link);
+                let audio_plays = audio_sel.is_some()
+                    || (tracks.is_empty()
+                        && (acodec.is_empty() || audio_direct_plays_with(&env.caps, env.direct_play_mode, acodec, 0, 0)));
+                (
+                    original.direct_play && video_dp && streamable && audio_plays && !rk.is_empty(),
+                    video_dp && original.remux && !no_video_copy,
+                )
+            } else {
+                (directplay, remux_candidate)
+            };
+            if !forced && (matches!(playback_quality, Quality::Auto | Quality::Original) || rung_denied_original)
                 && matches!(
                     location,
                     Some(plx_plex::plex::probe::Location::Local) | Some(plx_plex::plex::probe::Location::Remote)
                 )
-                && (directplay || remux_candidate)
+                && (candidate_direct || candidate_remux)
                 && !part.is_empty()
             {
                 let aidx = audio_sel.as_ref().map_or(-1, |(idx, _, _)| *idx);
-                let direct = directplay;
+                let direct = candidate_direct;
                 let fps = if direct {
                     plan.playing.as_ref().map(|p| p.video_fps).unwrap_or(0.0)
                 } else {
