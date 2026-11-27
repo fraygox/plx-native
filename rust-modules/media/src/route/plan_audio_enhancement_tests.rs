@@ -682,9 +682,31 @@ fn fixed_720p_rung_no_params() {
     let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3", ac3_item, |env, _| {
         env.quality = Quality::P720;
     });
-    assert!(r.plan.auto_original.is_none(), "a fixed rung captures no Original candidate");
     assert!(!any_param(&r.requests), "{:?}", r.requests);
     assert_eq!(r.plan.contract.audio, plx_plex::plex::AudioEnhancements::NONE);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// **A play that starts on a fixed rung keeps the Original it denied, so an Original pick can
+/// return to it.** Without a candidate, `apply_quality_choice` cannot take the native recovery and
+/// re-transcodes instead: on 2026-11-27 a 4K AV1 film started on 1080p High, had a subtitle turned
+/// on, and the Original pick built a 4K burn-in encoder (`subtitles=burn`, the server's one-thread
+/// subtitle pass at 0.68x) where the file direct-plays with the app drawing the SRT. The candidate
+/// comes from the app's own gates; nothing asks the server at the start (the recovery's Part
+/// admission is the server's word, at the pick), so the fixed rung keeps its single `/decision`.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_fixed_rung_that_denies_original_keeps_its_original_candidate() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3", ac3_item, |env, _| {
+        env.quality = Quality::P1080High;
+    });
+    assert!(r.plan.url.contains("start.mkv"), "PRECONDITION: the rung re-encodes the 4K source: {}", r.plan.url);
+    assert!(mde_lines(&r.requests).is_empty(), "the rung asks the server nothing about Original: {:?}", r.requests);
+    let candidate = r.plan.auto_original.as_ref().expect("the denied Original is kept as the candidate");
+    assert!(candidate.direct, "the source direct-plays under Original, so the candidate is the raw Part");
+    assert_eq!(candidate.probe_part, MKV);
     plx_plex::plex::reset_servers_for_test();
 }
 
