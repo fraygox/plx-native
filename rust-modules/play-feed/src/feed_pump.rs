@@ -742,6 +742,7 @@ pub fn apply_inplace_seek_post(feed: &mut FeedResources, t: i64, now: u32) {
         eng.seek_retries = 0;
         eng.max_fed_video_pts = 0;
         eng.max_fed_audio_pts = 0;
+        eng.video_sink_full = false;
         eng.audio_start_fp = None;
         eng.audio_stale_dropped = 0;
         // Drop any AU held from BEFORE the seek (the per-lane BufferFull retry). drain_aq cleared the

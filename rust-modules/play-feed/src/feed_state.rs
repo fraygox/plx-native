@@ -157,6 +157,11 @@ pub struct Engine {
     pub progressive_hold: ProgressiveHoldWatch,
     pub max_fed_video_pts: i64, // high-water fed pts, VIDEO lane (g_max_fed_pts)
     pub max_fed_audio_pts: i64, // high-water fed pts, AUDIO lane (two-lane feed)
+    /// Starfish answered the last video AU offered since this open or seek with `BufferFull`.
+    /// Written only by `feed_stream` from the reply (cleared by the next accepted AU) and reset
+    /// with `max_fed_video_pts` at a seek. While the clock is held nothing drains that buffer, so
+    /// a fresh prime reads it as "no more video can be accepted before Play" (`try_prime`).
+    pub video_sink_full: bool,
     /// Fed pts of the AU that opened this timeline's audio — the one the demuxer marked as its
     /// first since the open or seek (`FEED_SHARED.first_audio_pts`) — once Starfish accepted it.
     /// `None` until then; reset with `max_fed_audio_pts`. See `audio_lead_in`.

@@ -525,7 +525,12 @@ Automatic rebuffer resume requires all of:
 - Starfish accepted `Play`.
 
 The epoch is discarded after successful `Play`; old slow acquisitions cannot raise a later
-runtime floor. `R_s` remains only a retrospective fresh-Load/seek certificate and ABR diagnostic. A
+runtime floor. `R_s` remains only a retrospective fresh-Load/seek certificate and ABR diagnostic,
+and that certificate is waived once Starfish answers `BufferFull` to a video AU (`Engine::video_sink_full`):
+`R_s` is a duration and Starfish's buffer is bytes, so at a high bitrate the buffer fills short of it,
+and with the clock held nothing drains it before `Play` (a ~130 Mbit/s 4K burn-in transcode was refused at
+1.8 s and 2.9 s of accepted video against 2.2 s and 4.6 s of `R_s`, and never played). The accepted
+decoder prime still applies, and the `primed:` line says `(short: Starfish full)`. A
 viewer Resume on a healthy held HLS timeline requires the ordinary balanced decoder prime,
 without waiting for historical `R_s`: that retrospective boundary can exceed everything the
 paused native pipeline and AU queues can hold (#1216). Feeding reopens first; the pump owns the

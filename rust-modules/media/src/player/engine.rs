@@ -1259,6 +1259,7 @@ mod prime_livelock_tests {
             progressive_hold: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
             max_fed_video_pts: 0,
             max_fed_audio_pts: 0,
+            video_sink_full: false,
             audio_start_fp: None,
             audio_stale_dropped: 0,
             pcm_sink_lead_ns: 0,
@@ -1847,6 +1848,35 @@ mod prime_livelock_tests {
              for a runway of 3000ms with {}ms of video accepted",
             vbuf / 1_000_000,
         );
+    }
+
+    /// A refused AU alone is not a full pipeline for good: once the sink takes video again the
+    /// waiver is gone, so a later fresh prime (the next seek) waits for its runway as before.
+    #[test]
+    fn an_accepted_video_au_clears_the_full_sink_mark() {
+        let _serial = plx_base::testlock::serial();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                plx_play_feed::ffi_host::refuse_feed_lane_for_test(None);
+                plx_play_feed::ffi_host::force_clocksink_for_test(false);
+            }
+        }
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        let _restore = Restore;
+        FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
+        FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_after_reload();
+        eng.prime_play = false; // a running clock: this grades the mark, not the prime
+        plx_play_feed::ffi_host::refuse_feed_lane_for_test(Some(1));
+        push_one_segment(&mut eng);
+        tick(&mt, &mut eng);
+        assert!(eng.video_sink_full, "a BufferFull answer marks the sink full");
+        plx_play_feed::ffi_host::refuse_feed_lane_for_test(None);
+        tick(&mt, &mut eng);
+        assert!(!eng.video_sink_full, "the next accepted video AU clears it");
     }
 
     #[test]

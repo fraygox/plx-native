@@ -489,6 +489,7 @@ pub fn launch_native_open(
         progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
         max_fed_video_pts: 0,
         max_fed_audio_pts: 0,
+        video_sink_full: false,
         audio_start_fp: None,
         audio_stale_dropped: 0,
         pcm_sink_lead_ns: lead_at_start,
@@ -1390,7 +1391,14 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
             };
             recovery.ready(playable)
         }
-        HlsPrimeKind::Fresh => balanced_runway_ready,
+        // A fresh Load or seek waits for the retrospective runway `R_s`, unless Starfish has stopped
+        // taking video. `R_s` is a duration and Starfish's buffer is bytes: at a high enough bitrate
+        // the buffer is full short of it (a 4K burn-in transcode, ~130 Mbit/s, was refused at
+        // 1.8 s and 2.9 s of accepted video against 2.2 s and 4.6 s of runway), and since the
+        // held clock drains nothing, no more media can arrive until this Play. Waiting then is the
+        // #1216 deadlock the Resume arm below already gives up the runway for. The accepted
+        // decoder prime still applies.
+        HlsPrimeKind::Fresh => balanced_runway_ready || eng.video_sink_full,
         // A viewer Resume continues an existing timeline, not a replay of every acquisition
         // since the rung was selected. That historical worst-permutation reserve can exceed
         // native + AU queue capacity (#1216); no further media can arrive until Play. Keep the
@@ -1473,10 +1481,15 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
                     ));
                 } else {
                     plx_base::eventlog::log(&format!(
-                        "primed: v={}ms a={}ms runway={}ms -> Play",
+                        "primed: v={}ms a={}ms runway={}ms{} -> Play",
                         playable_vbuf / 1_000_000,
                         playable_abuf / 1_000_000,
                         observed_runway_ns / 1_000_000,
+                        if prime_kind == HlsPrimeKind::Fresh && !balanced_runway_ready {
+                            " (short: Starfish full)"
+                        } else {
+                            ""
+                        },
                     ));
                 }
             }
@@ -1795,6 +1808,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         if (r as u8) == b'O' && fp > eng.max_fed_video_pts {
             eng.max_fed_video_pts = fp;
         }
+        eng.video_sink_full = (r as u8) == b'B';
         // prime-then-play: once PRIME_NS of the fresh (post-seek/resume) stream is buffered,
         // start the clock. The pipeline was paused through the reopen gap, so it now presents
         // from the seek point in A/V sync instead of fast-forwarding to a clock that ran ahead.
