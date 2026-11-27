@@ -1789,6 +1789,66 @@ mod prime_livelock_tests {
         );
     }
 
+    /// **A fresh HLS clock whose runway the pipeline cannot hold starts anyway once Starfish stops
+    /// taking video.** The runway (`hls_prime_runway_ms`, the retrospective `R_s`) is a duration and
+    /// Starfish's buffer is bytes: on the 2026-11-27 4K burn-in transcode (~130 Mbit/s, a 33 MB
+    /// 2-second segment) the sink answered `BufferFull` with 1.8 s and then 2.9 s of video accepted
+    /// against a 2.2 s and a 4.6 s runway, so after both seeks the prime waited for media that could
+    /// arrive only after the `Play` it was withholding: 5000 `feed v# ... reply=B` lines on one
+    /// AU and no picture, for good. The same reason took the runway off a viewer Resume (#1216).
+    /// What has been accepted still has to pass the decoder prime; the runway is what is waived.
+    #[test]
+    fn an_hls_clock_starts_when_starfish_is_full_short_of_the_runway() {
+        let _serial = plx_base::testlock::serial();
+        struct Restore {
+            runway: i64,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FEED_SHARED
+                    .hls_prime_runway_ms
+                    .store(self.runway, Ordering::Relaxed);
+                plx_play_feed::ffi_host::refuse_feed_lane_for_test(None);
+                plx_play_feed::ffi_host::force_clocksink_for_test(false);
+            }
+        }
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        let old = FEED_SHARED.hls_prime_runway_ms.swap(3_000, Ordering::Relaxed);
+        let _restore = Restore { runway: old };
+        FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
+        FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_after_reload();
+        push_one_segment(&mut eng);
+        tick(&mt, &mut eng);
+        assert!(
+            eng.prime_play,
+            "PRECONDITION: one segment is short of the 3000ms runway, so the clock still waits"
+        );
+
+        // Starfish stops taking video, as its byte cap does at this bitrate; the next segment lands.
+        plx_play_feed::ffi_host::refuse_feed_lane_for_test(Some(1));
+        let held_v = eng.max_fed_video_pts;
+        push_segment_at(&mut eng, VIDEO_AUS * V_STEP_NS);
+        tick(&mt, &mut eng);
+
+        let vbuf = eng.max_fed_video_pts - eng.seek_base_pts;
+        let abuf = eng.max_fed_audio_pts - eng.seek_base_pts;
+        assert_eq!(eng.max_fed_video_pts, held_v, "PRECONDITION: the refused video was not accepted");
+        assert!(vbuf < 3_000_000_000, "PRECONDITION: the accepted video is short of the runway");
+        assert!(
+            vbuf >= PRIME_NS && abuf >= PRIME_AUDIO_NS,
+            "PRECONDITION: the decoder prime is satisfied"
+        );
+        assert!(
+            !eng.prime_play,
+            "Starfish is full and nothing it holds can drain before Play, yet the clock still waits \
+             for a runway of 3000ms with {}ms of video accepted",
+            vbuf / 1_000_000,
+        );
+    }
+
     #[test]
     fn automatic_rebuffer_cannot_resume_without_fresh_media() {
         let _serial = plx_base::testlock::serial();
